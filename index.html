@@ -1,0 +1,161 @@
+<!doctype html><meta charset="utf-8"><title>Private Msg</title>
+<style>
+:root{--bg:#0e1b24;--side:#152631;--line:#27404f;--text:#e8f1f2;--dim:#93aab5;--me:#1f5c63;--go:#f2b84b}
+*{box-sizing:border-box}
+body{margin:0;height:100vh;display:flex;flex-direction:column;background:var(--bg);color:var(--text);font:15px "Segoe UI",sans-serif}
+header{display:flex;justify-content:space-between;align-items:center;padding:10px 16px;border-bottom:1px solid var(--line)}
+h1{font-size:18px;margin:0}h2{font-size:14px;margin:18px 0 6px}
+button{background:var(--go);color:#1b1400;border:0;border-radius:6px;padding:8px 12px;font-weight:600;cursor:pointer}
+button.alt{background:var(--line);color:var(--text)}button.danger{background:#b8434a;color:#fff}
+button:disabled{opacity:.4}
+main{flex:1;display:flex;min-height:0}
+aside{width:320px;background:var(--side);padding:0 14px 14px;overflow:auto}
+textarea,input[type=text]{width:100%;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:8px}
+textarea{height:90px;resize:none;margin-bottom:6px;font:12px Consolas,monospace}
+section{flex:1;display:flex;flex-direction:column;min-width:0}
+section.over{outline:3px dashed var(--go);outline-offset:-8px}
+#chat{flex:1;overflow:auto;padding:16px;display:flex;flex-direction:column;gap:8px}
+.msg{max-width:70%;background:var(--side);padding:8px 12px;border-radius:10px;white-space:pre-wrap;overflow-wrap:anywhere;align-self:flex-start}
+.me{align-self:flex-end;background:var(--me)}
+small{color:var(--dim);display:block;font-size:11px;margin-top:3px}
+progress{width:260px;accent-color:var(--go)}
+footer{display:flex;gap:8px;padding:10px}
+#typing{height:18px;padding:0 16px;color:var(--dim);font-size:12px}
+dialog{background:var(--side);color:var(--text);border:1px solid var(--line);border-radius:10px;max-width:460px}
+</style>
+<header><h1>Private Msg <small id="status">Not connected</small></h1><button class="danger" onclick="askExit()">End session and wipe</button></header>
+<main>
+<aside>
+<h2>1. Your peer code</h2>
+<textarea id="mine" readonly placeholder="Your code appears here"></textarea>
+<button id="create" onclick="createCode()">Create my code</button> <button class="alt" onclick="copyCode()">Copy code</button>
+<h2>2. Paste your friend's code</h2>
+<textarea id="theirs" placeholder="Paste the code you received"></textarea>
+<button onclick="useCode()">Connect</button>
+<h2>How to connect</h2>
+<small>Person A: create a code and send it to B.<br>Person B: paste it, press Connect, then send the new reply code back to A.<br>Person A: paste the reply and press Connect.<br>Share codes only through a chat you trust. They contain your IP address.</small>
+</aside>
+<section id="pane">
+<div id="chat"></div><div id="typing"></div>
+<footer><button class="alt" onclick="pick.click()">Send files</button><input type="file" id="pick" multiple hidden>
+<input type="text" id="box" placeholder="Type a message, or drop files above"><button onclick="sendText()">Send</button></footer>
+</section>
+</main>
+<dialog id="exit"><p id="exitText"></p><div id="exitList"></div>
+<p><button onclick="saveAndQuit()">Save selected and close</button> <button class="danger" onclick="wipe()">Discard all</button> <button class="alt" onclick="exit.close()">Cancel</button></p></dialog>
+<script>
+const $=id=>document.getElementById(id), T=new URLSearchParams(location.search).get('t');
+const [chat,mine,theirs,box,pick,pane,exit]=['chat','mine','theirs','box','pick','pane','exit'].map($);
+let pc,ctl,typingTimer,lastTyped=0;
+const size=n=>n>=1e9?(n/1e9).toFixed(2)+' GB':n>=1e6?(n/1e6).toFixed(1)+' MB':Math.ceil(n/1e3)+' KB';
+const el=(tag,text,parent,cls)=>{const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;parent&&parent.append(e);return e};
+const status=t=>$('status').textContent=t;
+function bubble(text,me){const d=el('div',text,chat,'msg'+(me?' me':''));el('small',new Date().toLocaleTimeString(),d);chat.scrollTop=chat.scrollHeight;return d}
+
+function setup(){
+  if(pc)pc.close();
+  pc=new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'}]});
+  ctl=pc.createDataChannel('chat',{negotiated:true,id:0});
+  ctl.onopen=()=>status('Connected, encrypted');
+  ctl.onclose=()=>status('Disconnected');
+  ctl.onmessage=e=>{const m=JSON.parse(e.data);
+    if(m.text){bubble(m.text);$('typing').textContent=''}
+    else{$('typing').textContent='Friend is typing…';clearTimeout(typingTimer);typingTimer=setTimeout(()=>$('typing').textContent='',1500)}};
+  pc.ondatachannel=e=>receive(e.channel);
+  pc.onconnectionstatechange=()=>{if(pc.connectionState==='failed')status('Connection failed. Create new codes or try another network (see README).')};
+}
+async function pack(o){const s=new Blob([JSON.stringify(o)]).stream().pipeThrough(new CompressionStream('gzip'));
+  const b=new Uint8Array(await new Response(s).arrayBuffer());return btoa(String.fromCharCode(...b))}
+async function unpack(c){const b=Uint8Array.from(atob(c.replace(/\s/g,'')),x=>x.charCodeAt(0));
+  return new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).json()}
+async function publish(desc){
+  await pc.setLocalDescription(desc);
+  await new Promise(done=>{if(pc.iceGatheringState==='complete')return done();
+    pc.onicegatheringstatechange=()=>pc.iceGatheringState==='complete'&&done();setTimeout(done,6000)});
+  mine.value=await pack(pc.localDescription);
+}
+async function createCode(){setup();status('Creating code…');await publish(await pc.createOffer());status('Send your code, then paste the reply')}
+async function useCode(){
+  try{
+    const d=await unpack(theirs.value);
+    if(d.type==='offer'){setup();await pc.setRemoteDescription(d);await publish(await pc.createAnswer());status('Send this reply code back to your friend')}
+    else{if(!pc||pc.signalingState!=='have-local-offer')return status('Create your code first');await pc.setRemoteDescription(d);status('Connecting…')}
+    theirs.value='';
+  }catch(e){status('That code is incomplete or wrong. Copy the whole code again.')}
+}
+function copyCode(){mine.select();document.execCommand('copy')}
+const open=()=>ctl&&ctl.readyState==='open';
+function sendText(){const t=box.value.trim();if(!t||!open())return;
+  if(t.length>15000)return status('Message too long. Send it as a file.');
+  ctl.send(JSON.stringify({text:t}));bubble(t,true);box.value=''}
+box.onkeydown=e=>{if(e.key==='Enter')sendText()};
+box.oninput=()=>{if(open()&&Date.now()-lastTyped>1000){lastTyped=Date.now();ctl.send('{"typing":1}')}};
+
+function card(name,total,me,ch){
+  const d=bubble(name+' ('+size(total)+')',me),bar=el('progress','',d),info=el('small','Waiting',d);
+  bar.max=total||1;const start=Date.now();
+  const c={d,paused:false,ended:false,pausedMs:0,since:0};
+  const pause=el('button','Pause',d,'alt'),cancel=el('button','Cancel',d,'alt');
+  c.setPause=p=>{if(p===c.paused)return;c.paused=p;pause.textContent=p?'Resume':'Pause';
+    if(p)c.since=Date.now();else c.pausedMs+=Date.now()-c.since};
+  pause.onclick=()=>{c.setPause(!c.paused);ch.readyState==='open'&&ch.send(c.paused?'pause':'resume')};
+  cancel.onclick=()=>{c.end('Cancelled');ch.close()};
+  c.progress=n=>{bar.value=n;const sec=((c.paused?c.since:Date.now())-start-c.pausedMs)/1000||1,sp=n/sec;
+    info.textContent=c.paused?'Paused':size(sp).replace(/ (\w+)/,' $1/s')+', '+Math.ceil((total-n)/(sp||1))+' s left'};
+  c.end=t=>{c.ended=true;info.textContent=t;pause.remove();cancel.remove()};
+  return c;
+}
+function send(file){
+  if(!open())return status('Connect before sending files');
+  const ch=pc.createDataChannel(JSON.stringify({name:file.name,size:file.size}));
+  const c=card(file.name,file.size,true,ch);
+  ch.bufferedAmountLowThreshold=1<<20;
+  ch.onmessage=e=>{if(e.data==='done'){c.progress(file.size);c.end('Delivered');ch.close()}else c.setPause(e.data==='pause')};
+  ch.onclose=()=>c.ended||c.end('Stopped');
+  ch.onopen=async()=>{
+    for(let off=0;off<file.size;off+=1<<20){
+      const buf=await file.slice(off,off+(1<<20)).arrayBuffer();
+      for(let i=0;i<buf.byteLength;i+=65536){
+        while(ch.readyState==='open'&&(c.paused||ch.bufferedAmount>4<<20))await new Promise(r=>setTimeout(r,20));
+        if(ch.readyState!=='open')return;
+        ch.send(buf.slice(i,i+65536));c.progress(Math.max(0,off+i-ch.bufferedAmount));
+      }
+    }
+  };
+}
+const post=(url,body)=>fetch(url,{method:'POST',headers:{'X-Token':T},body}).then(r=>{if(!r.ok)throw r;return r.json()});
+function receive(ch){
+  const m=JSON.parse(ch.label),c=card(m.name,m.size,false,ch);ch.binaryType='arraybuffer';
+  let parts=[],held=0,got=0,id,finished=false;
+  const fail=()=>{c.end('Failed. Check free disk space.');ch.close()};
+  let chain=post('/new',JSON.stringify(m)).then(r=>id=r.id);
+  const flush=()=>{const b=new Blob(parts);parts=[];held=0;chain=chain.then(()=>post('/chunk?id='+id,b))};
+  const finish=()=>{if(finished)return;finished=true;flush();chain.then(()=>{
+    c.progress(got);c.end('Received, not saved yet');ch.readyState==='open'&&ch.send('done');
+    const s=el('button','Save',c.d);s.onclick=async()=>{if(await pywebview.api.save(id))s.textContent='Saved'};
+  }).catch(fail)};
+  ch.onmessage=e=>{
+    if(typeof e.data==='string')return c.setPause(e.data==='pause');
+    parts.push(e.data);held+=e.data.byteLength;got+=e.data.byteLength;c.progress(got);
+    if(held>=4<<20){flush();chain.catch(fail)}
+    if(got>=m.size)finish();
+  };
+  ch.onclose=()=>{if(!finished){finished=true;c.ended||c.end('Stopped');chain.then(()=>post('/delete?id='+id)).catch(()=>{})}};
+  if(!m.size)finish();
+}
+pick.onchange=()=>{[...pick.files].forEach(send);pick.value=''};
+document.ondragover=e=>{e.preventDefault();pane.classList.add('over')};
+document.ondragleave=e=>{if(!e.relatedTarget)pane.classList.remove('over')};
+document.ondrop=e=>{e.preventDefault();pane.classList.remove('over');[...e.dataTransfer.files].forEach(send)};
+
+async function askExit(){
+  const list=await pywebview.api.unsaved();
+  if(!list.length)return wipe();
+  $('exitText').textContent='You received '+list.length+' file(s) during this session. Would you like to save them to your disk before closing? Unsaved files will be permanently erased.';
+  $('exitList').textContent='';
+  for(const f of list){const l=el('label','',$('exitList'));const k=el('input','',l);k.type='checkbox';k.checked=true;k.value=f.id;l.append(' '+f.name+' ('+size(f.size)+')');el('br','',$('exitList'))}
+  exit.open||exit.showModal();
+}
+async function saveAndQuit(){for(const k of $('exitList').querySelectorAll('input:checked'))if(!await pywebview.api.save(k.value))return;wipe()}
+function wipe(){pc&&pc.close();chat.textContent=mine.value=theirs.value=box.value='';pywebview.api.quit()}
+</script>
