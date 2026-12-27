@@ -1,9 +1,19 @@
 # Private Msg
 
-## Setup (both people)
+## Installation from GitHub (both people)
 1. Install Python 3.11 or 3.12 from python.org and tick "Add to PATH".
-2. Unzip, then double-click `run.bat`. The first run needs internet to install one package.
-Windows 10/11 needs the Microsoft Edge WebView2 Runtime (usually already installed).
+2. Clone the repository and install its dependencies:
+   ```bat
+   git clone https://github.com/myaajnavalkya/private-msg.git
+   cd private-msg
+   pip install -r requirements.txt
+   ```
+3. Start the app:
+   ```bat
+   python app.py
+   ```
+
+Windows 10/11 needs the Microsoft Edge WebView2 Runtime (usually already installed). You can also download the project and double-click `run.bat`; it creates a virtual environment and installs the dependency automatically.
 
 ## Connect
 1. A presses **Create my code**, copies it and sends it to B.
